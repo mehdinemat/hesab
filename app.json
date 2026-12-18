@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "حساب",
+    "slug": "hesab",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "hesab",
+    "android": { "package": "app.hesab.finance", "allowBackup": false },
+    "ios": {
+      "bundleIdentifier": "app.hesab.finance",
+      "supportsTablet": true,
+      "infoPlist": { "NSFaceIDUsageDescription": "برای باز کردن حساب" }
+    },
+    "plugins": [
+      "expo-notifications",
+      "expo-local-authentication",
+      "expo-secure-store"
+    ]
+  }
+}
