@@ -5,11 +5,17 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "hesab",
-    "android": { "package": "app.hesab.finance", "allowBackup": false },
+    "android": {
+      "package": "app.hesab.mobile",
+      "allowBackup": false,
+      "versionCode": 2
+    },
     "ios": {
       "bundleIdentifier": "app.hesab.finance",
       "supportsTablet": true,
-      "infoPlist": { "NSFaceIDUsageDescription": "برای باز کردن حساب" }
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "برای باز کردن حساب"
+      }
     },
     "plugins": [
       "expo-notifications",

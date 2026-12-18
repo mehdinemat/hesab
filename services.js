@@ -26,8 +26,8 @@ async function key() {
   }
   return decodeBase64(k);
 }
-export async function read() {
-  const raw = await Storage.getItem(name);
+export async function read(previous = false) {
+  const raw = await Storage.getItem(previous ? name + "-last" : name);
   if (!raw) return null;
   if (web) return JSON.parse(raw);
   const [n, c] = raw.split(".");
@@ -51,6 +51,8 @@ export function save(data) {
           "." +
           encodeBase64(nacl.secretbox(decodeUTF8(raw), nonce, await key()));
       }
+      const prior = await Storage.getItem(name);
+      if (!web && prior) await Storage.setItem(name + "-last", prior);
       await Storage.setItem(name, raw);
     });
   return queue;
@@ -104,15 +106,20 @@ async function output(file, raw, base64 = false) {
   });
   await Sharing.shareAsync(path);
 }
-export function backup(data) {
-  return output("hesab.json", JSON.stringify(data));
+import { seal, unseal } from "./vault";
+export async function backup(data, password) {
+  const encrypted = await seal(data, password, (n) => Crypto.getRandomBytes(n));
+  return output("hesab-private.json", JSON.stringify(encrypted));
 }
-export async function restore() {
+export async function restore(password = "") {
   const r = await Picker.getDocumentAsync({ type: "application/json" });
   if (r.canceled) return;
   const file = r.assets[0];
-  return JSON.parse(
-    web ? await file.file.text() : await Files.readAsStringAsync(file.uri),
+  return unseal(
+    JSON.parse(
+      web ? await file.file.text() : await Files.readAsStringAsync(file.uri),
+    ),
+    password,
   );
 }
 export async function exportRows(rows, pdf) {
@@ -152,4 +159,30 @@ export async function exportRows(rows, pdf) {
     return;
   }
   await Sharing.shareAsync((await Print.printToFileAsync({ html })).uri);
+}
+
+export async function spreadsheet() {
+  const pick = await Picker.getDocumentAsync({ type: "*/*" });
+  if (pick.canceled) return [];
+  const f = pick.assets[0];
+  if (f.size > 2000000) throw Error();
+  if (/\.csv$/i.test(f.name)) {
+    const raw = web
+      ? await f.file.text()
+      : await Files.readAsStringAsync(f.uri);
+    return require("papaparse")
+      .parse(raw, { skipEmptyLines: true })
+      .data.slice(1, 501);
+  }
+  if (!/\.xlsx$/i.test(f.name)) throw Error();
+  const X = require("xlsx");
+  const book = X.read(
+    web
+      ? await f.file.arrayBuffer()
+      : await Files.readAsStringAsync(f.uri, { encoding: "base64" }),
+    { type: web ? "array" : "base64", sheetRows: 501, sheets: 0 },
+  );
+  return X.utils
+    .sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 })
+    .slice(1, 501);
 }

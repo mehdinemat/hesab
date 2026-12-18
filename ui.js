@@ -9,13 +9,35 @@ import Svg, {
   Rect,
 } from "react-native-svg";
 import { ChevronLeft } from "lucide-react-native";
-export const ink = "#1b233f",
-  muted = "#68738c",
-  purple = "#5944d9",
-  green = "#008568",
-  red = "#d8495c",
-  line = "#e8ebf3",
-  pale = "#f4f5fb";
+export let ink, muted, purple, green, red, line, pale, surface, chip, night;
+export function palette(dark, accent = 0) {
+  night = dark;
+  [ink, muted, green, red, line, pale, surface, chip] = dark
+    ? [
+        "#f3f4ff",
+        "#b5bfd9",
+        "#61dfb3",
+        "#ff8899",
+        "#30394d",
+        "#0f1523",
+        "#1b2335",
+        "#2b344c",
+      ]
+    : [
+        "#1b233f",
+        "#68738c",
+        "#008568",
+        "#c43c53",
+        "#e8ebf3",
+        "#f4f5fb",
+        "#ffffff",
+        "#edf0f7",
+      ];
+  purple = (
+    dark ? ["#ad9cff", "#53d5bd", "#87b7ff"] : ["#5944d9", "#00766e", "#205cc2"]
+  )[accent];
+}
+palette(false);
 export const row = {
     flexDirection: "row-reverse",
     alignItems: "center",
@@ -81,7 +103,7 @@ export function Card({ children, style }) {
     <View
       style={[
         {
-          backgroundColor: "white",
+          backgroundColor: surface,
           borderRadius: 22,
           borderWidth: 1,
           borderColor: line,
@@ -110,7 +132,7 @@ export function Btn({ children, onPress, soft, danger, style }) {
         style,
       ]}
     >
-      <T b c={soft ? c : "white"}>
+      <T b c={soft ? c : night ? pale : "white"}>
         {children}
       </T>
     </Tap>
@@ -142,9 +164,9 @@ export function Field({ label, value, set, numeric, style, ...props }) {
       <TextInput
         style={{
           borderWidth: 1,
-          borderColor: "#dfe2ef",
+          borderColor: line,
           borderRadius: 14,
-          backgroundColor: "white",
+          backgroundColor: surface,
           paddingHorizontal: 14,
           height: 51,
           fontFamily: "regular",
@@ -152,7 +174,8 @@ export function Field({ label, value, set, numeric, style, ...props }) {
           textAlign: "right",
           color: ink,
         }}
-        value={numeric && value ? num(value) : String(value ?? "")}
+        value={numeric ? (value ? num(value) : "") : String(value ?? "")}
+        placeholder={numeric ? "۰" : undefined}
         onChangeText={(s) =>
           set(
             numeric
@@ -182,10 +205,14 @@ export function Choices({ items, value, set }) {
             paddingVertical: 8,
             paddingHorizontal: 13,
             borderRadius: 13,
-            backgroundColor: value === i ? purple : "#edf0f7",
+            backgroundColor: value === i ? purple : chip,
           }}
         >
-          <T s={13} b={i === value} c={i === value ? "white" : ink}>
+          <T
+            s={13}
+            b={i === value}
+            c={i === value ? (night ? pale : "white") : ink}
+          >
             {x}
           </T>
         </Tap>

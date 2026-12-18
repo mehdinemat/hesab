@@ -1,3 +1,8 @@
+import { Intro, Calc, toolsMenu, extraPanel } from "./Features";
+import { useColorScheme } from "react-native";
+import { palette, surface, chip, night } from "./ui";
+import { actual, cycle } from "./engine";
+import * as Haptics from "expo-haptics";
 import React, { useState, useEffect, useRef } from "react";
 import {
   AppState,
@@ -83,6 +88,7 @@ import {
   report,
   daysBetween,
   validateProfile,
+  debtStatus,
   settle,
   parseMessage,
 } from "./engine";
@@ -91,7 +97,7 @@ import {
   profile,
   demo,
   id,
-  cats,
+  cats as defaults,
   icons,
   colors,
   kinds,
@@ -108,7 +114,7 @@ const months =
   );
 const dateLabel = (d) =>
   fa(+d.slice(8) + " " + months[+d.slice(5, 7) - 1] + " " + d.slice(0, 4));
-const empty = () => ({ profiles: [demo()], index: 0 });
+const empty = () => ({ profiles: [], index: 0 });
 function Item({ icon, c, title, sub, onPress, right }) {
   return (
     <Tap onPress={onPress} style={[row, { minHeight: 49 }]}>
@@ -179,6 +185,15 @@ function Main() {
     [offset, period] = useState(0),
     [filter, filterSet] = useState(0),
     [search, find] = useState("");
+  const system = useColorScheme();
+  const [undo, saveUndo] = useState(null);
+  useEffect(() => {
+    if (undo) {
+      const timer = setTimeout(() => saveUndo(null), 6500);
+      return () => clearTimeout(timer);
+    }
+  }, [undo]);
+  palette(db?.theme === 2 || (!db?.theme && system === "dark"), db?.accent);
   const scroll = useRef(null),
     modal = useRef(null);
   useEffect(() => {
@@ -235,11 +250,44 @@ function Main() {
         </Btn>
       </View>
     );
-  const p = db.profiles[db.index],
+  async function restore(password) {
+    const data = await api.restore(password);
+    if (!data) return;
+    if (!data.profiles?.length) throw Error();
+    const profiles = data.profiles.map((x) => {
+      report(validateProfile(x), now);
+      return { ...x, id: id(), cloud: undefined };
+    });
+    commit({
+      ...db,
+      profiles: [...db.profiles, ...profiles],
+      index: db.profiles.length,
+    });
+    go(0);
+  }
+  if (!db.profiles.length)
+    return (
+      <SafeAreaView
+        style={{ flex: 1, backgroundColor: pale, direction: "ltr" }}
+      >
+        <Intro
+          restore={restore}
+          finish={(x) => commit({ ...db, profiles: [x] })}
+        />
+      </SafeAreaView>
+    );
+  const p = {
+      custom: [],
+      envelopes: [],
+      wishes: [],
+      splits: [],
+      ...db.profiles[db.index],
+    },
+    cats = defaults.concat(p.custom),
     r = report(p, now),
     factor = db.rial ? 10 : 1,
     unit = db.rial ? "ریال" : "تومان",
-    money = (x) => num(x * factor) + " " + unit,
+    money = (x) => (hide ? "••••" : num(x * factor) + " " + unit),
     plan = r.plans[p.plan];
   function open(s, x = {}) {
     expand(!!x.repeat || !!x.alert);
@@ -267,6 +315,18 @@ function Main() {
     );
   }
   function update(delta) {
+    if (
+      delta.entries ||
+      delta.trash ||
+      delta.accounts ||
+      delta.goals ||
+      delta.assets ||
+      delta.envelopes
+    )
+      saveUndo({ p, index: db.index });
+    if (!api.web && db.haptic !== false)
+      Haptics.selectionAsync().catch(() => {});
+
     commit({
       ...db,
       profiles: db.profiles.map((v, i) =>
@@ -281,16 +341,32 @@ function Main() {
   function add(kind = 0) {
     open("تراکنش", {
       ...entry(),
-      account: p.accounts[0].id,
+      account:
+        p.accounts.find((a) => a.id === p.defaultId)?.id || p.accounts[0].id,
       kind,
       cat: kind ? 8 : 0,
     });
   }
   function edit(x) {
-    open(
-      x.debt ? "تعهد" : "تراکنش",
-      p.entries.find((e) => e.id === x.id),
-    );
+    const source = p.entries.find((e) => e.id === x.id);
+    if (source.repeat || source.manual || source.marks || source.date > now)
+      return open("جزئیات پرداخت", {
+        source,
+        date: x.date,
+        amount: source.marks?.[x.date] || 0,
+      });
+    open("تراکنش", source);
+  }
+  function setup() {
+    open("دوره و برنامه", {
+      income: p.income,
+      span: p.span || 0,
+      anchor: p.anchor || now,
+      payday: p.payday || 1,
+      buffer: p.buffer || 0,
+      hours: p.hours || 0,
+      basis: p.basis || 0,
+    });
   }
   function change(k, v) {
     form({ ...f, [k]: v });
@@ -362,13 +438,36 @@ function Main() {
       </Btn>
     );
   }
+  function stateLabel(x) {
+    const source = p.entries.find((e) => e.id === x.id);
+    const mark = source?.marks?.[x.date];
+    return mark === "cancel"
+      ? "لغو شده"
+      : x.date > now
+        ? "برنامه‌ریزی‌شده"
+        : mark > 0 && mark < source.amount
+          ? "جزئی"
+          : source?.manual && !mark
+            ? x.date < now
+              ? "عقب‌افتاده"
+              : "منتظر تأیید"
+            : x.kind === 1
+              ? "دریافت شد"
+              : "انجام شد";
+  }
   const transaction = (x) => (
     <Item
       key={x.id + x.date}
-      icon={icons[x.cat]}
+      icon={icons[x.cat] || Receipt}
       c={colors[x.cat]}
       title={x.title}
-      sub={cats[x.cat] + " • " + (x.date === now ? "امروز" : fa(x.date))}
+      sub={
+        cats[x.cat] +
+        " • " +
+        (x.date === now ? "امروز" : fa(x.date)) +
+        " • " +
+        stateLabel(x)
+      }
       onPress={() => edit(x)}
       right={
         <View>
@@ -377,7 +476,7 @@ function Main() {
             c={[ink, green, purple][x.kind]}
             style={{ writingDirection: "ltr" }}
           >
-            {["−", "+", "↔ "][x.kind] + num(x.amount * factor)}
+            {hide ? "••••" : ["−", "+", "↔ "][x.kind] + num(x.amount * factor)}
           </T>
           <T s={11} c={muted}>
             {unit}
@@ -411,9 +510,29 @@ function Main() {
       </Card>
     </Tap>
   );
-  const due = range(p, now, shift(now, 0, 30)).filter(
-    (x) => x.repeat >= 3 || x.debt || x.alert,
-  );
+  const due = [
+    ...r.overdue,
+    ...range(p, shift(now, 0, 1), shift(now, 0, 30)).filter(
+      (x) => !x.cancelled,
+    ),
+  ];
+  const shortcuts = p.entries.filter((x) => x.star && !x.debt && !x.adjust);
+  function duplicate(x, instant) {
+    const { marks, skip, until, ...source } = x;
+    const copy = {
+      ...source,
+      id: id(),
+      date: now,
+      count: 0,
+      repeat: 0,
+      star: false,
+      manual: false,
+      subscription: false,
+      alert: false,
+    };
+    if (instant) put("entries", copy);
+    else open("تراکنش", copy);
+  }
   function home() {
     return (
       <>
@@ -421,7 +540,7 @@ function Main() {
           <Tap style={row} onPress={() => open("فضاهای مالی")}>
             <View
               style={{
-                backgroundColor: "#e6e0ff",
+                backgroundColor: chip,
                 borderRadius: 24,
                 width: 46,
                 height: 46,
@@ -446,7 +565,7 @@ function Main() {
             </View>
           </Tap>
           <Tap accessibilityLabel="یادآوری‌ها" onPress={() => open("سررسیدها")}>
-            <Tile icon={Bell} c={ink} bg="white" />
+            <Tile icon={Bell} c={ink} bg={surface} />
             {!!due.length && (
               <View
                 style={{
@@ -511,7 +630,7 @@ function Main() {
                     <ArrowDownLeft color="#73f6cf" size={18} />
                   )}
                   <T s={12} c="#ebeaff">
-                    {i ? "هزینه این ماه" : "درآمد این ماه"}
+                    {i ? "هزینه این دوره" : "درآمد این دوره"}
                   </T>
                 </View>
                 <T b c="white" s={17} style={{ paddingRight: i * 16 }}>
@@ -523,11 +642,20 @@ function Main() {
         </View>
         <Tap onPress={() => open("بودجه روزانه")}>
           <Card>
+            <Pair
+              a={r.freeCash < 0 ? "کسری تا حقوق بعدی" : "موجودی آزاد"}
+              b={money(Math.abs(r.freeCash))}
+              c={r.freeCash < 0 ? red : green}
+            />
+            <Bar
+              value={Math.max(0, r.freeCash) / Math.max(1, r.cash)}
+              c={green}
+            />
             <Item
               icon={CalendarDays}
               c={green}
-              title="بودجه امروز"
-              sub={num(daysBetween(now, r.next)) + " روز تا پایان ماه"}
+              title="سقف خرج امروز"
+              sub={num(daysBetween(now, r.next)) + " روز تا پایان دوره"}
               right={
                 <T b s={16} c={green}>
                   {money(r.daily)}
@@ -555,24 +683,68 @@ function Main() {
             </Tap>
           ))}
         </View>
-        <Head action="همه اهداف" onPress={() => go(3)}>
-          هدف پس‌انداز
-        </Head>
-        {r.targets.length ? (
-          goalCard(r.targets[0])
-        ) : (
-          <Btn soft onPress={newGoal}>
-            تعریف اولین هدف
+        <View style={row}>
+          <Btn soft style={grow} onPress={() => open("تقویم مالی")}>
+            تقویم مالی
           </Btn>
+          <Btn soft style={grow} onPress={() => open("پاکت‌ها")}>
+            پاکت‌ها
+          </Btn>
+        </View>
+        {!!shortcuts.length && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8 }}
+          >
+            {shortcuts.map((x) => (
+              <Btn key={x.id} soft onPress={() => duplicate(x, true)}>
+                ＋ {x.title} • {money(x.amount)}
+              </Btn>
+            ))}
+          </ScrollView>
         )}
-        <Head action="مشاهده همه" onPress={() => go(1)}>
-          تراکنش‌های اخیر
-        </Head>
-        <Card>
-          {r.rows.length
-            ? r.rows.slice(0, 5).map(transaction)
-            : hint("هنوز تراکنشی در این ماه ثبت نشده.")}
-        </Card>
+        {(db.cards || [0, 1, 2]).map((i) =>
+          db.hidden?.includes(i) ? null : (
+            <React.Fragment key={i}>
+              {i === 0 ? (
+                due.length > 0 && (
+                  <>
+                    <Head action="همه" onPress={() => open("سررسیدها")}>
+                      سررسیدها
+                    </Head>
+                    <Card>{due.slice(0, 3).map(transaction)}</Card>
+                  </>
+                )
+              ) : i === 1 ? (
+                <>
+                  {" "}
+                  <Head action="همه اهداف" onPress={() => go(3)}>
+                    هدف پس‌انداز
+                  </Head>
+                  {r.targets.length ? (
+                    goalCard(r.targets[0])
+                  ) : (
+                    <Btn soft onPress={newGoal}>
+                      تعریف اولین هدف
+                    </Btn>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Head action="مشاهده همه" onPress={() => go(1)}>
+                    تراکنش‌های اخیر
+                  </Head>
+                  <Card>
+                    {r.rows.length
+                      ? r.rows.slice(0, 5).map(transaction)
+                      : hint("هنوز تراکنشی در این دوره ثبت نشده.")}
+                  </Card>
+                </>
+              )}
+            </React.Fragment>
+          ),
+        )}
         {p.title.includes("• نمونه") && (
           <Btn onPress={() => open("فضای جدید")}>شروع با حساب شخصی</Btn>
         )}
@@ -586,7 +758,8 @@ function Main() {
       ...entry(),
       kind: 2,
       cat: 11,
-      account: p.accounts[0].id,
+      account:
+        p.accounts.find((a) => a.id === p.defaultId)?.id || p.accounts[0].id,
       to: p.accounts[1].id,
     });
   }
@@ -605,12 +778,28 @@ function Main() {
   function plans() {
     return (
       <>
+        <View style={row}>
+          <Btn soft style={grow} onPress={() => open("پاکت‌ها")}>
+            پاکت‌ها
+          </Btn>
+          <Btn soft style={grow} onPress={() => open("فهرست خرید")}>
+            خرید آینده
+          </Btn>
+        </View>
         <Card>
-          <Pair a="درآمد مبنای ماهانه" b={money(r.income)} />
-          <Pair a="هزینه‌های ثبت‌شده ماه" b={money(r.spent + r.pending)} />
-          <Pair a="پس‌انداز لازم در ماه" b={money(r.need)} c={purple} />
-          <Btn soft onPress={() => open("درآمد مبنا", { income: p.income })}>
-            تنظیم درآمد ماهانه
+          <Pair a="درآمد مبنای دوره" b={money(r.income)} />
+          <Pair a="هزینه و تعهدات دوره" b={money(r.spent + r.pending)} />
+          <Pair a="پس‌انداز لازم در دوره" b={money(r.need)} c={purple} />
+          <Pair
+            a="مبنای برنامه"
+            b={
+              r.divisor === 1
+                ? "دوره جاری"
+                : "میانگین " + num(r.divisor) + " دوره"
+            }
+          />
+          <Btn soft onPress={setup}>
+            تنظیم درآمد و دوره
           </Btn>
         </Card>
         <Head action="هدف جدید +" onPress={newGoal}>
@@ -621,19 +810,33 @@ function Main() {
           hint("مبلغ یا درصدی از درآمد را برای پس‌انداز انتخاب کنید.")}
         <Head>برنامه پیشنهادی</Head>
         {hint(
-          "پیشنهادها با فرض تکرار الگوی خرج این ماه در ماه‌های آینده محاسبه می‌شوند. سهم هر هدف با اولویت بالاتر زودتر تأمین می‌شود.",
+          "کاهش‌ها بر اساس الگوی دوره انتخابی پیشنهاد می‌شوند. سهم هر هدف با اولویت بالاتر زودتر تأمین می‌شود.",
         )}
         <Choices
-          items={["راحت", "متعادل", "فشرده"]}
+          items={[
+            "راحت",
+            p.pressure && p.pressure !== 100 ? "دلخواه" : "متعادل",
+            "فشرده",
+          ]}
           value={p.plan}
           set={(plan) => update({ plan })}
         />
         <Card>
-          <Pair a="پس‌انداز ماهانه" b={money(plan.saving)} c={green} />
+          {p.plan === 1 && (
+            <>
+              <Pair a="سهم هدف در برنامه" b={num(p.pressure || 100) + "٪"} />
+              <Choices
+                items={["۶۰٪", "۸۰٪", "۱۰۰٪", "۱۲۰٪", "۱۵۰٪"]}
+                value={[60, 80, 100, 120, 150].indexOf(p.pressure || 100)}
+                set={(i) => update({ pressure: [60, 80, 100, 120, 150][i] })}
+              />
+            </>
+          )}
+          <Pair a="پس‌انداز هر دوره" b={money(plan.saving)} c={green} />
           <Pair a="کاهش هزینه‌ها" b={money(sum(plan.cuts))} />
           {plan.shortfall > 0 && (
             <T c={red}>
-              برای رسیدن به موعد، ماهانه {money(plan.shortfall)} کسری دارید.
+              برای رسیدن به موعد، هر دوره {money(plan.shortfall)} کسری دارید.
               درآمد را افزایش دهید یا موعد را تغییر دهید.
             </T>
           )}
@@ -646,7 +849,7 @@ function Main() {
                 (!g.remaining
                   ? "تکمیل شد"
                   : g.amount
-                    ? num(Math.ceil(g.remaining / g.amount)) + " ماه"
+                    ? num(Math.ceil(g.remaining / g.amount)) + " دوره"
                     : "بدون بودجه")
               }
               b={money(g.amount)}
@@ -668,22 +871,22 @@ function Main() {
     );
   }
   function reports() {
-    const start = shift(r.start, offset),
-      end = offset ? shift(start, 1, -1) : now;
-    const data = range(p, start, end),
+    const { start, end: fullEnd } = cycle(p, now, offset),
+      end = offset ? fullEnd : now;
+    const data = actual(p, start, end),
       rows = data.filter(
         (x) =>
           (!filter || x.kind === filter - 1) &&
           (x.title + " " + x.note + " " + cats[x.cat]).includes(search.trim()),
       );
     const history = [-5, -4, -3, -2, -1, 0].map((i) => {
-      const d = shift(start, i),
-        a = range(p, d, i === 0 ? end : shift(d, 1, -1));
+      const { start: d, end: last } = cycle(p, now, offset + i),
+        a = actual(p, d, i === 0 ? end : last);
       return {
         date: d,
         earn: sum(a.filter((x) => x.kind === 1)),
         cost: sum(a.filter((x) => !x.kind)),
-        net: balance(p, null, i === 0 ? end : shift(d, 1, -1)),
+        net: balance(p, null, i === 0 ? end : last),
       };
     });
     const max = Math.max(1, ...history.flatMap((x) => [x.earn, x.cost]));
@@ -740,11 +943,11 @@ function Main() {
       <>
         <View style={between}>
           <Btn soft onPress={() => period(offset - 1)}>
-            ماه قبل
+            دوره قبل
           </Btn>
-          <T b>{dateLabel(start).slice(2)}</T>
+          <T b>{fa(start)}</T>
           <Btn soft onPress={() => period(Math.min(0, offset + 1))}>
-            {offset ? "ماه بعد" : "این ماه"}
+            {offset ? "دوره بعد" : "این دوره"}
           </Btn>
         </View>
         <Card>
@@ -756,7 +959,7 @@ function Main() {
               هزینه
             </T>
             <T s={12} c={muted}>
-              ۶ ماه اخیر
+              ۶ دوره اخیر
             </T>
           </View>
           <View
@@ -767,7 +970,8 @@ function Main() {
             }}
           >
             {history.map((x) => (
-              <View
+              <Tap
+                onPress={() => period(offset + history.indexOf(x) - 5)}
                 key={x.date}
                 style={[grow, { alignItems: "center", gap: 7 }]}
               >
@@ -784,20 +988,60 @@ function Main() {
                     />
                   ))}
                 </View>
-                <T s={11}>{months[+x.date.slice(5, 7) - 1]}</T>
-              </View>
+                <T s={11}>
+                  {p.span
+                    ? fa(x.date.slice(5))
+                    : months[+x.date.slice(5, 7) - 1]}
+                </T>
+              </Tap>
             ))}
           </View>
+          <Pair
+            a="نرخ پس‌انداز"
+            b={
+              current.earn
+                ? num((100 * (current.earn - current.cost)) / current.earn) +
+                  "٪"
+                : "—"
+            }
+          />
+          <Pair
+            a="روزهای بدون هزینه"
+            b={num(
+              daysBetween(start, end) +
+                1 -
+                new Set(data.filter((x) => !x.kind).map((x) => x.date)).size,
+            )}
+          />
+          <Pair
+            a="هزینه هفت روز آخر"
+            b={money(
+              sum(actual(p, shift(end, 0, -6), end).filter((x) => !x.kind)),
+            )}
+          />
           <Pair a="درآمد" b={money(current.earn)} />
+          <Pair
+            a="هزینه دوره‌ای"
+            b={money(sum(data.filter((x) => x.repeat && !x.kind)))}
+          />
+          <Pair
+            a="هزینه موردی"
+            b={money(sum(data.filter((x) => !x.repeat && !x.kind)))}
+          />
+          {!offset && (
+            <Btn soft onPress={() => open("چشم‌انداز")}>
+              پیش‌بینی ۳، ۶ و ۱۲ ماه آینده
+            </Btn>
+          )}
           <Pair a="هزینه" b={money(current.cost)} />
           <Pair
-            a="خالص ماه"
+            a="خالص دوره"
             b={money(current.earn - current.cost)}
             c={purple}
           />
           {prev.cost > 0 &&
             hint(
-              "تغییر هزینه نسبت به کل ماه پیش " +
+              "تغییر هزینه نسبت به کل دوره پیش " +
                 num(100 * (current.cost / prev.cost - 1)) +
                 "٪",
             )}
@@ -805,8 +1049,8 @@ function Main() {
             <>
               <Pair a="سقف خرج برنامه" b={money(r.income - plan.saving)} />
               <Pair
-                a="موجودی پیش‌بینی‌شده پایان ماه"
-                b={money(balance(p, null, r.end))}
+                a="موجودی پیش‌بینی‌شده پایان دوره"
+                b={money(balance(p, null, r.end, true))}
               />
               <Tap onPress={() => open("سلامت مالی", { history })}>
                 <Pair
@@ -821,13 +1065,20 @@ function Main() {
         {!!groups.length && (
           <Card>
             {groups.map((x) => (
-              <View key={x.i} style={{ gap: 6 }}>
+              <Tap
+                onPress={() => {
+                  find(x.title);
+                  filterSet(1);
+                }}
+                key={x.i}
+                style={{ gap: 6 }}
+              >
                 <Pair
                   a={x.title + " • " + num((x.v / current.cost) * 100) + "٪"}
                   b={money(x.v)}
                 />
                 <Bar value={x.v / current.cost} c={colors[x.i]} />
-              </View>
+              </Tap>
             ))}
           </Card>
         )}
@@ -853,13 +1104,10 @@ function Main() {
       .filter((x) => x.debt)
       .map((x) => ({
         ...x,
-        left: Math.max(
-          0,
-          x.count - range({ ...p, entries: [x] }, x.date, now).length,
-        ),
+        ...debtStatus(x, now),
       }));
-    const value = sum(p.assets, (x) => x.quantity * x.amount);
-    const remaining = sum(debts, (x) => x.amount * x.left * (x.kind ? 1 : -1));
+    const value = sum(p.assets, (x) => Math.round(x.quantity * x.amount));
+    const remaining = sum(debts, (x) => x.owed * (x.kind ? 1 : -1));
     return (
       <>
         <Card>
@@ -904,7 +1152,13 @@ function Main() {
               <Item
                 key={x.id}
                 title={x.title}
-                sub={num(x.quantity) + " واحد"}
+                sub={
+                  fa(x.quantity) +
+                  " واحد" +
+                  (x.cost
+                    ? " • سود " + money(x.quantity * x.amount - x.cost)
+                    : "")
+                }
                 icon={Coins}
                 onPress={() => open("دارایی", x)}
                 right={<T b>{money(x.amount * x.quantity)}</T>}
@@ -921,7 +1175,9 @@ function Main() {
               cat: 12,
               repeat: 3,
               lock: true,
-              account: p.accounts[0].id,
+              account:
+                p.accounts.find((a) => a.id === p.defaultId)?.id ||
+                p.accounts[0].id,
               count: 1,
               rate: 0,
             })
@@ -931,7 +1187,7 @@ function Main() {
         </Head>
         <Card>
           {hint(
-            "هر قسط در روز سررسید به صورت خودکار اعمال می‌شود. برای تسویه زودتر، روی تعهد بزنید.",
+            "برای تأیید یک قسط از تقویم و برای تسویه زودتر از ویرایش مجموعه استفاده کن.",
           )}
           <Choices
             items={["مانده کمتر", "بهره بالاتر"]}
@@ -939,18 +1195,14 @@ function Main() {
             set={(method) => update({ method })}
           />
           {debts
-            .sort((a, b) =>
-              p.method
-                ? b.rate - a.rate
-                : a.amount * a.left - b.amount * b.left,
-            )
+            .sort((a, b) => (p.method ? b.rate - a.rate : a.owed - b.owed))
             .map((x) => (
               <Item
                 key={x.id}
                 icon={Landmark}
                 title={x.title}
                 sub={num(x.left) + " قسط " + (x.kind ? "دریافتنی" : "پرداختنی")}
-                right={<T b>{money(x.amount * x.left)}</T>}
+                right={<T b>{money(x.owed)}</T>}
                 onPress={() => edit(x)}
               />
             ))}
@@ -1003,6 +1255,98 @@ function Main() {
       </>
     );
     switch (sheet) {
+      case "ابزارها":
+        return toolsMenu(open, p);
+      case "جزئیات پرداخت": {
+        const x = f.source,
+          marks = { ...x.marks };
+        const mark = (v) => {
+          if (v === undefined) delete marks[f.date];
+          else marks[f.date] = v;
+          put("entries", { ...x, marks });
+        };
+        return (
+          <>
+            <T b s={18}>
+              {x.title} • {fa(f.date)}
+            </T>
+            <Pair a={stateLabel({ ...x, date: f.date })} b={money(x.amount)} />
+            {f.date <= now && (
+              <>
+                <Btn onPress={() => mark(x.amount)}>
+                  {x.kind === 1 ? "تأیید دریافت" : "تأیید پرداخت کامل"}
+                </Btn>
+                {amount("amount", "مجموع پرداخت‌شده این نوبت")}
+                {submit(() => {
+                  if (!f.amount || f.amount > x.amount)
+                    return msg("مبلغ معتبر وارد کن");
+                  mark(f.amount);
+                }, "ثبت مبلغ جزئی")}
+              </>
+            )}
+            <Btn soft onPress={() => mark("cancel")}>
+              لغو همین نوبت
+            </Btn>
+            {marks[f.date] !== undefined && (
+              <Btn soft onPress={() => mark(undefined)}>
+                بازنشانی وضعیت
+              </Btn>
+            )}
+            {!!x.repeat && !x.debt && (
+              <>
+                <Btn
+                  soft
+                  onPress={() =>
+                    open("تراکنش", {
+                      ...x,
+                      date: f.date,
+                      repeat: 0,
+                      count: 0,
+                      marks: undefined,
+                      until: undefined,
+                      id: id(),
+                      original: x.id,
+                      splitAt: f.date,
+                      scope: 1,
+                    })
+                  }
+                >
+                  ویرایش فقط این نوبت
+                </Btn>
+                <Btn
+                  soft
+                  onPress={() =>
+                    open("تراکنش", {
+                      ...x,
+                      date: f.date,
+                      marks: undefined,
+                      id: id(),
+                      original: x.id,
+                      splitAt: f.date,
+                      scope: 2,
+                      count: x.count
+                        ? x.count -
+                          range({ entries: [x] }, x.date, shift(f.date, 0, -1))
+                            .length
+                        : 0,
+                    })
+                  }
+                >
+                  ویرایش از این نوبت به بعد
+                </Btn>
+              </>
+            )}
+            <Btn soft onPress={() => open(x.debt ? "تعهد" : "تراکنش", x)}>
+              ویرایش {x.repeat ? "کل مجموعه" : "تراکنش"}
+            </Btn>
+            {!x.debt && (
+              <Btn soft onPress={() => duplicate(x, false)}>
+                تکرار برای امروز
+              </Btn>
+            )}
+          </>
+        );
+      }
       case "پیام بانکی":
         return (
           <>
@@ -1019,7 +1363,9 @@ function Main() {
               open("تراکنش", {
                 ...entry(),
                 ...x,
-                account: p.accounts[0].id,
+                account:
+                  p.accounts.find((a) => a.id === p.defaultId)?.id ||
+                  p.accounts[0].id,
                 cat: x.kind ? 8 : 7,
               });
             }, "بررسی پیش از ثبت")}
@@ -1045,11 +1391,58 @@ function Main() {
               }
             />
             {amount("amount", f.debt ? "مبلغ هر قسط" : "مبلغ")}
+            <Tap onPress={() => change("calc", !f.calc)}>
+              <T c={purple} b>
+                ماشین‌حساب ± × ÷
+              </T>
+            </Tap>
+            {f.calc && (
+              <Calc
+                factor={factor}
+                apply={(amount) => form({ ...f, calc: false, amount })}
+              />
+            )}
+            {!!p.hours &&
+              !!r.income &&
+              !!f.amount &&
+              !f.kind &&
+              hint(
+                "معادل " +
+                  fa(((f.amount * p.hours) / r.income).toFixed(1)) +
+                  " ساعت کار",
+              )}
             {field("title", "عنوان", false, false, {
               placeholder: cats[f.cat],
             })}
-            {!f.debt && f.kind !== 2 && choices("cat", cats.slice(0, 11))}
+            {!f.debt && f.kind !== 2 && (
+              <>
+                <Choices
+                  items={cats}
+                  value={f.cat}
+                  set={(v) => change("cat", v)}
+                />
+              </>
+            )}
             {account("account", f.kind === 2 ? "مبدأ" : "حساب")}
+            {!f.kind &&
+              p.envelopes
+                .filter((x) => x.cat === f.cat)
+                .map((x) => {
+                  const left =
+                    x.amount -
+                    sum(
+                      r.rows.filter(
+                        (y) => !y.kind && y.cat === f.cat && y.id !== f.id,
+                      ),
+                    ) -
+                    (f.amount || 0);
+                  return (
+                    <T key={x.id} c={left < 0 ? red : green}>
+                      {left < 0 ? "عبور از سقف پاکت " : "مانده پاکت "}
+                      {money(Math.abs(left))}
+                    </T>
+                  );
+                })}
             {f.kind === 2 && account("to", "مقصد")}
             {!f.debt && (
               <Btn soft onPress={() => expand(!advanced)}>
@@ -1070,7 +1463,7 @@ function Main() {
                       true,
                     )}
                     {hint(
-                      "ثبت در هر سررسید خودکار است. ویرایش روی همه دفعات اعمال می‌شود.",
+                      "ثبت خودکار است مگر تأیید دستی را روشن کنید. تغییرات این فرم روی همه دفعات مجموعه اعمال می‌شود.",
                     )}
                   </>
                 )}
@@ -1088,6 +1481,14 @@ function Main() {
                     )}
                   </>
                 )}
+                {toggle("manual", "نیاز به تأیید در سررسید")}
+                {!f.debt && (
+                  <>
+                    {toggle("star", "میانبر ثبت یک‌لمسی")}
+                    {toggle("unusual", "حذف از میانگین تاریخی")}
+                    {!f.kind && toggle("subscription", "اشتراک")}
+                  </>
+                )}
                 {field("note", "توضیحات")}
                 {toggle("alert", "نمایش در سررسیدها")}
               </>
@@ -1103,7 +1504,39 @@ function Main() {
                   return msg("مبلغ، تاریخ، درصد و تعداد را بررسی کنید.");
                 if (f.kind === 2 && (!f.to || f.to === f.account))
                   return msg("دو حساب متفاوت انتخاب کنید.");
-                put("entries", { ...f, title: f.title.trim() || cats[f.cat] });
+                if (
+                  Object.values(f.marks || {}).some(
+                    (v) => typeof v === "number" && v > f.amount,
+                  )
+                )
+                  return msg("مبلغ کمتر از پرداخت ثبت شده است.");
+                const { original, scope, splitAt, calc, ...data } = f;
+                const item = { ...data, title: f.title.trim() || cats[f.cat] };
+                if (original) {
+                  const entries = p.entries.map((x) =>
+                    x.id !== original
+                      ? x
+                      : scope === 1
+                        ? { ...x, marks: { ...x.marks, [splitAt]: "cancel" } }
+                        : { ...x, until: shift(splitAt, 0, -1) },
+                  );
+                  update({ entries: [item, ...entries] });
+                  close();
+                } else put("entries", item);
+                if (
+                  !f.repeat &&
+                  !f.debt &&
+                  p.entries.some((x) => x.id === f.id)
+                )
+                  return;
+                if (
+                  f.kind === 1 &&
+                  !f.manual &&
+                  f.date <= now &&
+                  !p.envelopes.length &&
+                  !f.debt
+                )
+                  open("تقسیم درآمد", { base: f.amount });
               },
               "ثبت " + (f.debt ? "تعهد" : kinds[f.kind]),
             )}
@@ -1112,17 +1545,20 @@ function Main() {
                 soft
                 onPress={() => {
                   const source = p.entries.find((x) => x.id === f.id);
-                  const left =
-                    source.count -
-                    range({ entries: [source] }, source.date, now).length;
+                  const { left, owed } = debtStatus(source, now);
                   if (left <= 0) return msg("تمام اقساط اعمال شده‌اند.");
                   open("تسویه زودهنگام", {
                     source,
-                    amount: left * source.amount,
+                    amount: owed,
                   });
                 }}
               >
                 تسویه باقی‌مانده امروز
+              </Btn>
+            )}
+            {!f.debt && p.entries.some((x) => x.id === f.id) && (
+              <Btn soft onPress={() => duplicate(f, false)}>
+                ثبت مجدد برای امروز
               </Btn>
             )}
             {remove("entries")}
@@ -1147,7 +1583,7 @@ function Main() {
             {title}
             {choices("mode", ["مبلغ مشخص", "درصد درآمد"])}
             {f.mode ? (
-              field("percent", "درصد پس‌انداز ماهانه", true)
+              field("percent", "درصد درآمد هر دوره", true)
             ) : (
               <>
                 {amount("amount", "مبلغ هدف")}
@@ -1200,9 +1636,27 @@ function Main() {
         return (
           <>
             {title}
-            {asset
-              ? field("quantity", "تعداد واحد کامل", true)
-              : choices("type", types)}
+            {asset ? (
+              <>
+                {field("quantity", "تعداد (اعشار با نقطه)", false, false, {
+                  keyboardType: "decimal-pad",
+                })}
+                {amount("cost", "بهای تمام‌شده کل با کارمزد")}
+                {!!f.cost && (
+                  <Pair
+                    a="سود و زیان"
+                    b={money(
+                      (Number(digits(String(f.quantity)).replace("٫", ".")) ||
+                        0) *
+                        (f.amount || 0) -
+                        f.cost,
+                    )}
+                  />
+                )}
+              </>
+            ) : (
+              choices("type", types)
+            )}
             {amount("amount", asset ? "ارزش روز هر واحد" : "موجودی اولیه")}
             {submit(() => {
               if (
@@ -1210,10 +1664,28 @@ function Main() {
                 (asset &&
                   (!f.quantity ||
                     !f.amount ||
-                    !Number.isSafeInteger(f.quantity * f.amount)))
+                    !(
+                      Number(digits(String(f.quantity)).replace("٫", ".")) > 0
+                    ) ||
+                    !Number.isSafeInteger(
+                      Math.round(
+                        Number(digits(String(f.quantity)).replace("٫", ".")) *
+                          f.amount,
+                      ),
+                    )))
               )
                 return msg("نام و مقدار معتبر وارد کنید.");
-              put(key, f);
+              put(
+                key,
+                asset
+                  ? {
+                      ...f,
+                      quantity: Number(
+                        digits(String(f.quantity)).replace("٫", "."),
+                      ),
+                    }
+                  : f,
+              );
             })}
             {remove(key)}
           </>
@@ -1226,11 +1698,21 @@ function Main() {
             <Btn
               danger
               onPress={() => {
-                update({ [f.key]: p[f.key].filter((x) => x.id !== f.id) });
+                update({
+                  [f.key]: p[f.key].filter((x) => x.id !== f.id),
+                  trash: [
+                    {
+                      date: now,
+                      key: f.key,
+                      item: p[f.key].find((x) => x.id === f.id),
+                    },
+                    ...(p.trash || []),
+                  ].slice(0, 30),
+                });
                 close();
               }}
             >
-              حذف قطعی
+              انتقال به سطل زباله
             </Btn>
             <Btn soft onPress={close}>
               انصراف
@@ -1255,6 +1737,14 @@ function Main() {
             <Pair a="کنارگذاشته‌شده" b={money(r.reserve)} />
             <Pair a="هزینه‌های پیش رو" b={money(r.pending)} />
             <Pair a="پس‌انداز برنامه" b={money(plan.saving)} />
+            <Pair
+              a="موجودی آزاد"
+              b={money(r.freeCash)}
+              c={r.freeCash < 0 ? red : green}
+            />
+            <Btn soft onPress={setup}>
+              تنظیم دوره و ذخیره احتیاطی
+            </Btn>
             <Pair a="سقف روزانه" b={money(r.daily)} c={green} />
             {hint(
               "کمترِ موجودی آزاد و درآمد باقی‌مانده، پس از کسر هزینه‌های آینده و سهم برنامه، بین روزهای باقی‌مانده تقسیم می‌شود.",
@@ -1288,6 +1778,21 @@ function Main() {
           </>
         );
       }
+      case "چشم‌انداز":
+        return (
+          <Card>
+            {[3, 6, 12].map((n) => (
+              <Pair
+                key={n}
+                a={num(n) + " ماه بعد"}
+                b={money(r.cash + n * r.free * (p.span ? 30.44 / p.span : 1))}
+              />
+            ))}
+            {hint(
+              "بر مبنای تکرار درآمد و هزینه دوره مرجع و بدون تغییر قیمت دارایی‌ها.",
+            )}
+          </Card>
+        );
       case "سلامت مالی":
         return (
           <>
@@ -1308,7 +1813,7 @@ function Main() {
             : p.entries.filter((x) => x.repeat || x.date > now);
         return (
           <>
-            {sheet === "سررسیدها" && hint("۳۰ روز آینده")}
+            {sheet === "سررسیدها" && hint("پرداخت‌های باز و ۳۰ روز آینده")}
             {a.length ? a.map(transaction) : hint("موردی برای نمایش نیست.")}
           </>
         );
@@ -1358,6 +1863,65 @@ function Main() {
       case "تنظیمات":
         return (
           <>
+            <T b>ظاهر برنامه</T>
+            <Choices
+              items={["سیستم", "روشن", "تاریک"]}
+              value={db.theme || 0}
+              set={(theme) => commit({ ...db, theme })}
+            />
+            <Choices
+              items={["بنفش", "سبز", "آبی"]}
+              value={db.accent || 0}
+              set={(accent) => commit({ ...db, accent })}
+            />
+            <Btn soft onPress={setup}>
+              دوره مالی و میانگین هزینه
+            </Btn>
+            <T b>حساب پیش‌فرض</T>
+            <Choices
+              items={p.accounts.map((x) => x.title)}
+              value={Math.max(
+                0,
+                p.accounts.findIndex((x) => x.id === p.defaultId),
+              )}
+              set={(i) => update({ defaultId: p.accounts[i].id })}
+            />
+            <T b>چیدمان خانه</T>
+            {(db.cards || [0, 1, 2]).map((x, i) => (
+              <View key={x} style={between}>
+                <Toggle
+                  label={["سررسیدها", "اهداف", "تراکنش‌ها"][x]}
+                  value={!db.hidden?.includes(x)}
+                  set={(v) =>
+                    commit({
+                      ...db,
+                      hidden: v
+                        ? db.hidden.filter((k) => k !== x)
+                        : [...(db.hidden || []), x],
+                    })
+                  }
+                />
+                <Btn
+                  soft
+                  onPress={() =>
+                    commit({
+                      ...db,
+                      cards: [
+                        x,
+                        ...(db.cards || [0, 1, 2]).filter((k) => k !== x),
+                      ],
+                    })
+                  }
+                >
+                  ابتدای فهرست
+                </Btn>
+              </View>
+            ))}
+            <Toggle
+              label="بازخورد لرزشی"
+              value={db.haptic !== false}
+              set={(haptic) => commit({ ...db, haptic })}
+            />
             <Toggle
               label="نمایش و ورود به ریال"
               value={db.rial}
@@ -1382,28 +1946,45 @@ function Main() {
                 )}
               </>
             )}
+            <Head>پشتیبان رمزگذاری‌شده</Head>
             {hint(
-              "فایل پشتیبان همه فضاها را بدون رمز ذخیره می‌کند. آن را در جای امن نگه دارید.",
+              "برای ساخت فایل، رمز حداقل ده‌کاراکتری انتخاب کن. بدون رمز امکان بازیابی نیست. برای فایل بتا رمز را خالی بگذار.",
             )}
-            {submit(
-              () => api.backup({ profiles: db.profiles }),
-              "دریافت پشتیبان",
-            )}
+            {field("password", "رمز فایل", false, false, {
+              secureTextEntry: true,
+            })}
             {submit(async () => {
-              let data = await api.restore();
-              if (!data) return;
-              if (!data.profiles?.length) throw Error();
-              const profiles = data.profiles.map((x) => {
-                report(validateProfile(x), now);
-                return { ...x, id: id(), cloud: undefined };
-              });
+              if (!f.password || f.password.length < 10)
+                return msg("رمز باید حداقل ده کاراکتر باشد");
+              msg("در حال رمزگذاری…");
+              await api.backup({ profiles: db.profiles }, f.password);
+              close();
+            }, "دریافت پشتیبان")}
+            {submit(() => restore(f.password), "بازیابی به‌عنوان فضای جدید")}
+            {!api.web && (
+              <Btn soft onPress={() => open("نسخه محلی قبلی")}>
+                بازیابی ذخیره خودکار قبلی
+              </Btn>
+            )}
+          </>
+        );
+      case "نسخه محلی قبلی":
+        return (
+          <>
+            {hint("فضای قبلی به صورت کپی افزوده می‌شود.")}
+            {submit(async () => {
+              const old = await api.read(true);
+              if (!old) return msg("ذخیره قبلی وجود ندارد");
               commit({
                 ...db,
-                profiles: [...db.profiles, ...profiles],
                 index: db.profiles.length,
+                profiles: [
+                  ...db.profiles,
+                  { ...old.profiles[old.index], id: id(), cloud: undefined },
+                ],
               });
               go(0);
-            }, "بازیابی به‌عنوان فضای جدید")}
+            })}
           </>
         );
       case "فضای ابری":
@@ -1422,13 +2003,43 @@ function Main() {
             }}
           />
         );
+      default:
+        return extraPanel({
+          sheet,
+          p,
+          db,
+          r,
+          now,
+          f,
+          change,
+          form,
+          cats,
+          open,
+          close,
+          update,
+          field,
+          amount,
+          choices,
+          toggle,
+          submit,
+          msg,
+          transaction,
+          money,
+          Pair,
+          put,
+          remove,
+          account,
+          factor,
+          unit,
+          commit,
+        });
       case "خطا":
         return hint(f.text);
     }
   }
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: pale, direction: "ltr" }}>
-      <StatusBar barStyle="dark-content" />
+      <StatusBar barStyle={night ? "light-content" : "dark-content"} />
       <View
         style={{ flex: 1, width: "100%", maxWidth: 600, alignSelf: "center" }}
       >
@@ -1448,13 +2059,45 @@ function Main() {
               </Tap>
             </View>
           )}
+          {tab === 4 && (
+            <Btn onPress={() => open("ابزارها")}>
+              همه ابزارها • دنگ، ورود گروهی و بیشتر
+            </Btn>
+          )}
           {[home, reports, null, plans, accounts][tab]()}
         </ScrollView>
+        {undo && undo.index === db.index && !sheet && (
+          <Tap
+            onPress={() => {
+              commit({
+                ...db,
+                profiles: db.profiles.map((v, i) =>
+                  i === db.index ? undo.p : v,
+                ),
+              });
+              saveUndo(null);
+            }}
+            style={[
+              between,
+              {
+                padding: 11,
+                backgroundColor: ink,
+                borderRadius: 13,
+                marginHorizontal: 16,
+              },
+            ]}
+          >
+            <T c={surface}>تغییر ثبت شد</T>
+            <T c={surface} b>
+              بازگردانی ↶
+            </T>
+          </Tap>
+        )}
         <View
           style={[
             between,
             {
-              backgroundColor: "white",
+              backgroundColor: surface,
               borderTopLeftRadius: 26,
               borderTopRightRadius: 26,
               padding: 10,
@@ -1510,7 +2153,7 @@ function Main() {
               maxWidth: 600,
               alignSelf: "center",
               maxHeight: "90%",
-              backgroundColor: "white",
+              backgroundColor: surface,
               borderTopLeftRadius: 28,
               borderTopRightRadius: 28,
               padding: 20,
