@@ -98,7 +98,11 @@ function planning(income, bills, goals, now) {
     free = income - sum(bills);
   const sorted = [...bills].sort((a, b) => a.priority - b.priority);
   const plans = [0.75, 1, 1.2].map((f) => {
-    let gap = Math.max(0, Math.ceil(need * f) - free);
+    const requested = Math.min(
+      Math.ceil(need * f),
+      sum(targets, (g) => g.remaining),
+    );
+    let gap = Math.max(0, requested - free);
     const cuts = sorted
       .map((x) => {
         const amount = Math.min(
@@ -118,7 +122,7 @@ function planning(income, bills, goals, now) {
       })
       .filter((x) => x.amount);
     const available = free + sum(cuts),
-      saving = Math.max(0, Math.min(available, Math.ceil(need * f)));
+      saving = Math.max(0, Math.min(available, requested));
     let rest = saving;
     const allocations = targets.map((g) => {
       const amount = Math.min(rest, Math.ceil(g.need * f), g.remaining);
@@ -190,3 +194,97 @@ module.exports = {
   planning,
   report,
 };
+
+// Only parse an explicit amount next to a currency. Never store the message itself.
+function parseMessage(text) {
+  const raw = text.replace(/[۰-۹٠-٩]/g, (d) => String(d.charCodeAt(0) % 16));
+  const match = raw.match(/([0-9][0-9,٬]*)\s*(ریال|تومان)/);
+  const incoming = /واریز|دریافت/.test(raw);
+  if (!match || (!incoming && !/برداشت|خرید|پرداخت/.test(raw))) return null;
+  const amount =
+    Number(match[1].replace(/[,٬]/g, "")) / (match[2] === "ریال" ? 10 : 1);
+  return amount > 0 && Number.isSafeInteger(amount)
+    ? { amount, kind: incoming ? 1 : 0 }
+    : null;
+}
+module.exports.parseMessage = parseMessage;
+
+// Validate both shared data and backups before they reach the ledger or UI.
+function validateProfile(p) {
+  const n = (x) => Number.isSafeInteger(x) && x >= 0;
+  const named = (x) => typeof x.id === "string" && typeof x.title === "string";
+  const dated = (x) => typeof x.date === "string" && valid(x.date);
+  const check = (value) => {
+    if (!value) throw Error("Invalid profile");
+  };
+  check(named(p) && n(p.plan) && p.plan <= 2 && n(p.income));
+  for (const list of [p.accounts, p.entries, p.assets, p.goals]) {
+    check(
+      Array.isArray(list) &&
+        list.every((x) => named(x) && n(x.amount)) &&
+        new Set(list.map((x) => x.id)).size === list.length,
+    );
+  }
+  const ids = p.accounts.map((x) => x.id);
+  check(ids.length && p.accounts.every((x) => n(x.type) && x.type < 5));
+  check(p.assets.every((x) => n(x.quantity) && n(x.quantity * x.amount)));
+  for (const x of p.entries) {
+    check(
+      dated(x) &&
+        ids.includes(x.account) &&
+        n(x.kind) &&
+        x.kind <= 2 &&
+        n(x.cat) &&
+        x.cat <= 12,
+    );
+    check(x.kind !== 2 || (ids.includes(x.to) && x.account !== x.to));
+    check(
+      n(x.count) &&
+        n(x.repeat) &&
+        x.repeat <= 4 &&
+        n(x.min) &&
+        n(x.flex) &&
+        x.flex <= 100 &&
+        n(x.priority) &&
+        typeof x.note === "string" &&
+        !x.skip,
+    );
+  }
+  for (const x of p.goals)
+    check(
+      dated(x) &&
+        n(x.saved) &&
+        n(x.duration) &&
+        x.duration > 0 &&
+        n(x.inflation) &&
+        n(x.priority) &&
+        n(x.percent ?? 0),
+    );
+  return p;
+}
+module.exports.validateProfile = validateProfile;
+
+function settle(p, source, now, amount, newId) {
+  const paid = occurrences(source, source.date, now).length;
+  if (
+    !source.debt ||
+    paid >= source.count ||
+    !Number.isSafeInteger(amount) ||
+    amount <= 0
+  )
+    throw Error("Invalid settlement");
+  const others = p.entries.filter((x) => x.id !== source.id);
+  const payment = {
+    ...source,
+    title: "تسویه " + source.title,
+    id: newId,
+    date: now,
+    count: 1,
+    amount,
+    repeat: 0,
+    debt: false,
+    alert: false,
+  };
+  return [payment, ...(paid ? [{ ...source, count: paid }] : []), ...others];
+}
+module.exports.settle = settle;

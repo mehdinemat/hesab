@@ -66,3 +66,41 @@ test("transfers preserve wealth, reserve recurring payments", () => {
   assert.equal(report(p, now).daily, 10);
   assert.equal(report(p, now).cash, 410);
 });
+test("message import requires currency and explicit direction", () => {
+  const { parseMessage } = require("./engine");
+  assert.deepEqual(parseMessage("برداشت ۱٬۰۰۰ ریال"), { amount: 100, kind: 0 });
+  assert.equal(parseMessage("رمز ۲۳۴۵۶"), null);
+});
+test("finite daily series and month boundaries", () => {
+  const p = {
+    entries: [{ date: now, repeat: 1, count: 5, amount: 1, kind: 1 }],
+    accounts: [],
+  };
+  assert.equal(balance(p, null, shift(now, 2)), 5);
+  assert.equal(range(p, shift(now, 0, 2), shift(now, 0, 10)).length, 3);
+});
+test("short deadlines never reserve more than the remaining target", () => {
+  const plans = planning(
+    100,
+    [],
+    [{ ...goal, date: shift(now, 1) }],
+    now,
+  ).plans;
+  assert.equal(plans[2].saving, 60);
+});
+test("early settlement preserves previous installments and cancels future ones", () => {
+  const { settle } = require("./engine");
+  const debt = {
+    id: 1,
+    debt: true,
+    amount: 10,
+    kind: 0,
+    date: now,
+    repeat: 3,
+    count: 6,
+  };
+  const entries = settle({ entries: [debt] }, debt, shift(now, 1), 35, 2);
+  assert.equal(balance({ entries, accounts: [] }, null, shift(now, 12)), -55);
+});
+test("reject malformed backup", () =>
+  assert.throws(() => require("./engine").validateProfile({})));
